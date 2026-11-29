@@ -1,0 +1,29 @@
+[package]
+name = "shocky-bridge"
+version = "0.2.0-beta"
+edition = "2024"
+rust-version = "1.85"
+description = "PiShock <-> VRChat OSC bridge for the Shocky collar avatar"
+license = "MIT"
+publish = false
+
+[dependencies]
+anyhow = "1"
+directories = "6"
+futures-util = "0.3"
+ratatui = "0.30"
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "query"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "net", "time", "sync"] }
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "handshake", "rustls-tls-webpki-roots"] }
+toml = "1"
+# Already compiled in by ratatui's calendar widget; declared here only so the
+# stored log can ask for the local offset. `local-offset` adds no crate.
+time = { version = "0.3", features = ["std", "local-offset"] }
+
+[dev-dependencies]
+# Asserts the UI never renders a glyph wider than one cell, which is what
+# tore the log row.
+unicode-width = "0.2"

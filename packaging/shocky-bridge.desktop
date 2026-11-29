@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Shocky Bridge
+Comment=PiShock bridge for the Shocky VRChat avatar
+Exec=shocky-bridge
+Icon=shocky-bridge
+Terminal=true
+Categories=Utility;
+Keywords=vrchat;pishock;osc;

@@ -1,0 +1,14 @@
+.opencode
+
+/target
+
+# The original companion's settings file: contains the API key and share code.
+ShockyVarPull.txt
+
+# Extracted copies of the bought package (the .unitypackage itself stays).
+/SmartShockCollarV1
+/SmartShockCollarV1 (1)/
+/SmartShockCollarV1 (2)/
+
+# Don't include the Unity asset
+SmartShockCollarV1.unitypackage

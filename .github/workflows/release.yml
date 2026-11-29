@@ -1,0 +1,84 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.read.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: read
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  windows:
+    needs: version
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: test
+        run: cargo test --locked
+      - name: build
+        run: cargo build --release --locked
+      - name: smoke
+        shell: pwsh
+        run: |
+          .\target\release\shocky-bridge.exe --version
+          .\target\release\shocky-bridge.exe --check-codec
+      - name: package
+        shell: pwsh
+        run: |
+          $name = "shocky-bridge-${{ needs.version.outputs.version }}-windows-x86_64"
+          Compress-Archive -Path target/release/shocky-bridge.exe,README.md,LICENSE-MIT,LICENSE-APACHE -DestinationPath "$name.zip"
+          $hash = (Get-FileHash "$name.zip" -Algorithm SHA256).Hash.ToLower()
+          "$hash  $name.zip" | Set-Content "$name.zip.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-x86_64
+          path: shocky-bridge-*-windows-x86_64.zip*
+
+  appimage:
+    needs: version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: build in Debian 12
+        run: |
+          docker run --rm --user "$(id -u):$(id -g)" \
+            -e HOME=/tmp \
+            -e CARGO_HOME=/src/target/cargo-home \
+            -e CARGO_TARGET_DIR=/src/target/bookworm \
+            -v "$PWD":/src -w /src \
+            rust:1.100-bookworm cargo build --release --locked
+      - name: fetch appimagetool
+        run: |
+          mkdir -p target/appimage
+          curl -fsSLo target/appimage/appimagetool \
+            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x target/appimage/appimagetool
+      - name: package
+        run: |
+          APPIMAGETOOL=target/appimage/appimagetool packaging/appimage.sh \
+            target/bookworm/release/shocky-bridge \
+            "shocky-bridge-${{ needs.version.outputs.version }}-x86_64.AppImage"
+      - name: smoke
+        run: APPIMAGE_EXTRACT_AND_RUN=1 ./shocky-bridge-*-x86_64.AppImage --version
+      - name: checksum
+        run: sha256sum shocky-bridge-*.AppImage > appimage-x86_64.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: appimage-x86_64
+          path: |
+            shocky-bridge-*-x86_64.AppImage
+            appimage-x86_64.sha256
