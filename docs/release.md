@@ -14,4 +14,7 @@ Nothing else in the source should carry a second version string:
 
 An artifact is cut from a `v<version>` tag, or by running the release workflow
 by hand; both produce the `.exe` and the `.AppImage` with the tag's version in
-their names. [`packaging.md`](packaging.md) has the build detail.
+their names. A tag run, or a hand run with the publish input checked, also
+publishes a prerelease GitHub Release carrying all four files; a plain hand run
+leaves them attached to the workflow run. [`packaging.md`](packaging.md) has
+the build detail.

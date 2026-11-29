@@ -7,12 +7,14 @@ dependency and no bundled assets. The version in an artifact name is always the
 
 | Artifact | Contains |
 | --- | --- |
-| `shocky-bridge-<version>-windows-x86_64.zip` | `shocky-bridge.exe`, `README.md`, both licence files |
+| `shocky-bridge-<version>-windows-x86_64.zip` | `shocky-bridge.exe`, `README.md` and the licence file |
 | `shocky-bridge-<version>-x86_64.AppImage` | the binary, a desktop entry and the icon |
 
 `.github/workflows/release.yml` builds both on a `v<version>` tag or a manual
-dispatch and attaches them, with a `.sha256` file each, to the run. Nothing is
-published as a release automatically.
+dispatch and attaches them, with a `.sha256` file each, to the run. A run cut
+from a tag, or a dispatch with the publish input checked, also publishes a
+prerelease GitHub Release carrying all four files; a plain dispatch leaves them
+on the run.
 
 ## Windows `.exe`
 
@@ -25,7 +27,7 @@ cargo build --release --locked
 ```
 
 The binary is `target\release\shocky-bridge.exe`. Zip it with `README.md` and
-the two licence files; the executable stores nothing beside itself.
+the licence file; the executable stores nothing beside itself.
 
 ### Cross-build from Linux
 

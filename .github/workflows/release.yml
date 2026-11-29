@@ -4,6 +4,11 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      publish:
+        description: "Publish the artifacts as a prerelease, creating the tag if needed"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -40,7 +45,7 @@ jobs:
         shell: pwsh
         run: |
           $name = "shocky-bridge-${{ needs.version.outputs.version }}-windows-x86_64"
-          Compress-Archive -Path target/release/shocky-bridge.exe,README.md,LICENSE-MIT,LICENSE-APACHE -DestinationPath "$name.zip"
+          Compress-Archive -Path target/release/shocky-bridge.exe,README.md,LICENSE-MIT -DestinationPath "$name.zip"
           $hash = (Get-FileHash "$name.zip" -Algorithm SHA256).Hash.ToLower()
           "$hash  $name.zip" | Set-Content "$name.zip.sha256"
       - uses: actions/upload-artifact@v4
@@ -75,10 +80,33 @@ jobs:
       - name: smoke
         run: APPIMAGE_EXTRACT_AND_RUN=1 ./shocky-bridge-*-x86_64.AppImage --version
       - name: checksum
-        run: sha256sum shocky-bridge-*.AppImage > appimage-x86_64.sha256
+        run: sha256sum shocky-bridge-*.AppImage > "shocky-bridge-${{ needs.version.outputs.version }}-x86_64.AppImage.sha256"
       - uses: actions/upload-artifact@v4
         with:
           name: appimage-x86_64
           path: |
             shocky-bridge-*-x86_64.AppImage
-            appimage-x86_64.sha256
+            shocky-bridge-*-x86_64.AppImage.sha256
+
+  release:
+    needs: [version, windows, appimage]
+    if: startsWith(github.ref, 'refs/tags/v') || inputs.publish
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+      - name: collect
+        run: mv dist/*/* .
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ needs.version.outputs.version }}
+          prerelease: true
+          fail_on_unmatched_files: true
+          files: |
+            shocky-bridge-*.zip
+            shocky-bridge-*.zip.sha256
+            shocky-bridge-*.AppImage
+            shocky-bridge-*.AppImage.sha256
