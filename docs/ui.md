@@ -8,7 +8,6 @@ Sections run in this order, each with its mark:
 | --- | --- | --- |
 | Account | `@` | `username`, `apikey`, `name`, `share_code` |
 | Safety | `!` | `dry_run`, the caps, `require_power`, `swap_modes`, `notify_beep`, `warn_name_override` |
-| PiShock | `~` | `transport`, `broker_protocol` |
 | Historical | `#` | `GAMEON`, `minroll`, `maxroll`, `duration`, `cooldownset`, `funTPtype`, `LastGambaVal`, `NumberofShocks` |
 
 The mark has its own two-cell column, so every section name — and the `section`
@@ -37,7 +36,7 @@ unsaved settings — Ctrl+S saves and applies them; not live yet
 ```
 
 A successful save writes the draft, makes it live, applies the safety caps to
-the engine, and reconnects PiShock only if the account or transport changed.
+the engine, and reconnects PiShock only if the account changed.
 The power switch is never touched: armed stays armed, disarmed stays disarmed.
 A failed write leaves the draft dirty and nothing is applied.
 
@@ -214,7 +213,7 @@ replaced by an absolute local timestamp, and the `v` filter does not apply: the
 file keeps the whole session even while the screen is showing errors only.
 
 ```
-2026-11-28 00:41:05 info  PiShock online: legacy http · code …D401
+2026-11-28 00:41:05 info  PiShock online: API key ok · code …A1B2
 2026-11-28 00:41:20 info  * vibrate 3%  ⏱︎ 1s  ✓ Publish successful.  ⟳ 10s
 ```
 
@@ -252,9 +251,8 @@ skipped the quit path cannot leave the gate open.
 Up to three banners stack under the header at full width; more than three pages
 with `[`/`]`.
 
-- **Yellow** — PiShock is offline and the worker has stopped retrying. It only
-  retries on its own if it connected at least once, so a wrong API key cannot
-  hammer the service; `R` reconnects.
+- **Yellow** — PiShock is offline and the worker has stopped. It never retries
+  on its own, so a wrong API key cannot hammer the service; `R` reconnects.
 - **Blue** — a configuration note, such as `account.name` no longer being
   `VRCOSCSHOCK`. Setting `warn_name_override = false` acknowledges it and
   silences the banner, while the settings row stays coloured until the name is

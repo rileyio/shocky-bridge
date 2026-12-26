@@ -275,6 +275,7 @@ fn status_line(app: &App) -> Line<'static> {
 
     let (shock, shock_colour) = match app.shock_health() {
         ShockHealth::Online => ("online", Color::Green),
+        ShockHealth::Unverified => ("unverified", Color::Yellow),
         ShockHealth::Connecting => ("connecting", Color::Yellow),
         ShockHealth::Off => ("off", DIM),
         ShockHealth::Failed => ("failed", Color::Red),
@@ -655,6 +656,30 @@ mod render_tests {
                     .collect()
             })
             .collect()
+    }
+
+    #[test]
+    fn an_unverified_key_shows_in_the_header_and_the_links_card() {
+        for (verified, label) in [(true, "online"), (false, "unverified")] {
+            let mut app = App::new(
+                Config::default(),
+                PathBuf::from("/tmp/test.toml"),
+                true,
+                LinkState::Disabled,
+                PiShockState::Running(crate::pishock::Client::idle()),
+            );
+            app.on_shock_event(crate::pishock::Event::Connected {
+                detail: String::new(),
+                verified,
+            });
+            // The log line says it too; only the two status fields count here.
+            let screen = render_app(&app);
+            let shown = screen
+                .lines()
+                .filter(|line| line.contains("pishock ") && line.contains(label))
+                .count();
+            assert_eq!(shown, 2, "{label}:\n{screen}");
+        }
     }
 
     #[test]
@@ -1257,12 +1282,10 @@ mod render_tests {
         let text = render(Page::Settings);
         let account = text.find("@  Account").expect("no account section");
         let safety = text.find("!  Safety").expect("no safety section");
-        let pishock = text.find("~  PiShock").expect("no pishock section");
         let historical = text.find("#  Historical").expect("no historical section");
 
         assert!(account < safety, "account is not first:\n{text}");
-        assert!(safety < pishock, "safety is not second:\n{text}");
-        assert!(pishock < historical, "history is not last:\n{text}");
+        assert!(safety < historical, "history is not last:\n{text}");
 
         // The old relabels are gone; the legacy keys are what history shows.
         assert!(!text.contains("Overall State"), "{text}");
@@ -1289,15 +1312,10 @@ mod render_tests {
                 .expect("the name is missing from its own row")
         };
 
-        let columns: Vec<usize> = [
-            ("@", "Account"),
-            ("!", "Safety"),
-            ("~", "PiShock"),
-            ("#", "Historical"),
-        ]
-        .into_iter()
-        .map(|(mark, name)| column_of(mark, name))
-        .collect();
+        let columns: Vec<usize> = [("@", "Account"), ("!", "Safety"), ("#", "Historical")]
+            .into_iter()
+            .map(|(mark, name)| column_of(mark, name))
+            .collect();
 
         assert!(
             columns.windows(2).all(|pair| pair[0] == pair[1]),
