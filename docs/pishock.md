@@ -2,19 +2,39 @@
 
 Commands go to `https://api.pishock.com/Shockers/OperateByShare/{share_code}` —
 the v1 API (spec: `api.pishock.com/swagger/v1/swagger.json`) — with the
-`X-PiShock-Api-Key` header carrying the API key. The old `do.pishock.com` host
-was retired by PiShock (announced 2026-03-20) and 404s everything;
-`ps.pishock.com/pishock/operate` 401s the old body-credential shape. The v1
-body is `{AgentName, Operation (0 shock / 1 vibrate / 2 beep), Duration
-(milliseconds), Intensity, IntensityAsPercentage: true}`.
+`X-PiShock-Api-Key` and `X-PiShock-UserId` headers carrying the API key and the
+username. The old `do.pishock.com` host was retired by PiShock (announced
+2026-03-20) and 404s everything; `ps.pishock.com/pishock/operate` 401s the old
+body-credential shape. The v1 body is `{AgentName, Operation (0 shock / 1
+vibrate / 2 beep), Duration (milliseconds), Intensity, IntensityAsPercentage:
+true}`.
 
 The share-code route is deliberate: the owner-set caps on the share code (max
 intensity, max duration, allowed modes) stay in force, which operating by
-owned shocker id would bypass. The credential check is best-effort: both hosts
-that hosted it are gone, so a failed check is reported as "unknown" and the
-run continues — a bad key surfaces on the first command instead. Only the API
-key and the share code are sent; the username is no longer part of the wire
-format. Fill in `[account]` (or `--import-legacy`), set a share code, then:
+owned shocker id would bypass. Fill in `[account]` (or `--import-legacy`), set
+a share code, then follow the steps under [Going live](#going-live).
+
+## The key check
+
+Arming sends one `GET https://api.pishock.com/Account`. It is read-only, so it
+cannot shock, vibrate or beep. Only the status code is used: the body holds the
+account's email addresses and is never read or logged.
+
+| Answer | Status | What happens |
+| --- | --- | --- |
+| 2xx | `online` | the log says `API key ok` |
+| 401, 403 | `failed` | PiShock stays offline; fix the key, then `R` retries |
+| anything else, or no answer in 5 s | `unverified` | a warning, and commands still work |
+
+The check cannot vouch for the share code or the username: the API has no
+read-only lookup for an arbitrary code, and it ignores a wrong username. A bad
+share code shows up on the first command.
+
+A command that arrives while the check is running is dropped, with a log line,
+so it cannot fire late. A command that fails to reach PiShock also turns the
+status to `unverified`; the next accepted command turns it back to `online`.
+
+## Going live
 
 1. Credentials are edited in the app: `2`, `j`/`k` to `username` / `apikey` /
    `share_code`, `enter`, type, `enter` again. Secrets are visible while you type
@@ -48,7 +68,7 @@ idle into anything.
 A roll sends the intensity the engine rolled, inside the effective band, for
 a duration rolled from 1 s to the effective ceiling. Manual tests stay at 1 %
 for 1 s. Commands are rate-limited to `max_commands_per_minute` and refused
-while `dry_run` is on. The broker's acknowledgement and any error text land in
+while `dry_run` is on. PiShock's answer and any error text land in
 the log.
 
 ## Notification beeps
@@ -56,15 +76,9 @@ the log.
 `[safety] notify_beep` (off by default) sends a single `Operation 2` beep
 next to an event that occurred: a roll whose band or duration had to
 be repaired or capped, or a real poke in shock/vibrate mode while the bridge is
-not armed. The beep has its own one-shot sender over the legacy HTTP route, so
+not armed. The beep has its own one-shot sender over the same HTTP route, so
 it works while the armed client is closed — it is the only PiShock request
 disarmed mode allows, and it cannot carry shock or vibrate. Beeps do not touch
 `randomnum`, `cooldownbool`, the cooldown or the rate-limit budget, and are
 spaced by one second. A rejected beep logs once and stays off until Settings
 are saved again.
-
-The broker v2 transport is still selectable but currently cannot start: the
-discovery host PiShock documents (`auth.pishock.com`) returns 404 for every path,
-including `/`, so the device id it needs cannot be resolved. Selecting it fails
-once, with a message pointing back at `legacy_http`; it makes a single request
-per attempt and then stops rather than retrying.

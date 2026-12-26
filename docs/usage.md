@@ -53,7 +53,6 @@ same data as the TOML.
 | `--check` | validate the config, print every problem, exit non-zero on errors |
 | `--check-codec` | run the in-process OSC codec check and exit |
 | `--no-osc` | run the UI without opening the OSC socket |
-| `--transport <T>` | override the PiShock transport: `broker` or `legacy` |
 | `--log-dir <DIR>` | put the session logs here (default: `logs/` beside the config) |
 | `-h`, `--help` | print the flag list |
 | `-V`, `--version` | print the version from `CARGO_PKG_VERSION` |

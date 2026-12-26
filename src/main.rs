@@ -22,7 +22,7 @@ use ratatui::crossterm::event::{self, Event, KeyEventKind};
 use ratatui::layout::Rect;
 
 use crate::app::{App, LinkState, PiShockState};
-use crate::config::{Config, Transport};
+use crate::config::Config;
 use crate::osc::Link;
 
 const HELP: &str = "\
@@ -38,7 +38,6 @@ OPTIONS:
         --check              validate the config and exit non-zero on errors
         --check-codec        run the in-process OSC codec check and exit
         --no-osc             run the UI without opening the OSC socket
-        --transport <T>      override PiShock transport: broker | legacy
         --log-dir <DIR>      store the session log here (default: logs/ beside the config)
     -h, --help               show this help
     -V, --version            show the version
@@ -52,7 +51,6 @@ struct Args {
     check: bool,
     check_codec: bool,
     no_osc: bool,
-    transport: Option<String>,
     log_dir: Option<PathBuf>,
 }
 
@@ -108,9 +106,6 @@ fn parse_args() -> Result<Action> {
             "--check" => args.check = true,
             "--check-codec" => args.check_codec = true,
             "--no-osc" => args.no_osc = true,
-            "--transport" => {
-                args.transport = Some(argv.next().context("--transport needs a value")?);
-            }
             "--log-dir" => {
                 args.log_dir = Some(PathBuf::from(
                     argv.next().context("--log-dir needs a value")?,
@@ -186,15 +181,7 @@ fn run(args: Args) -> Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
 
-    let (mut config, created) = Config::load_or_create(&config_path)?;
-
-    if let Some(choice) = args.transport.as_deref() {
-        config.pishock.transport = match choice {
-            "broker" => Transport::BrokerV2,
-            "legacy" => Transport::LegacyHttp,
-            other => bail!("unknown --transport {other:?}; use broker or legacy"),
-        };
-    }
+    let (config, created) = Config::load_or_create(&config_path)?;
 
     if args.print_config {
         print!("{}", config.to_toml()?);

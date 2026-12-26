@@ -273,6 +273,8 @@ pub enum PiShockState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShockHealth {
     Online,
+    /// Ready for commands, but nothing has proved the API key yet.
+    Unverified,
     Connecting,
     Off,
     Failed,
@@ -398,7 +400,6 @@ pub const TEST_VALUES: [f32; 5] = [0.05, 0.25, 0.5, 0.75, 1.0];
 pub enum Section {
     Account,
     Safety,
-    PiShock,
     Historical,
 }
 
@@ -412,7 +413,6 @@ impl Section {
         match self {
             Section::Account => "@",
             Section::Safety => "!",
-            Section::PiShock => "~",
             Section::Historical => "#",
         }
     }
@@ -422,7 +422,6 @@ impl Section {
         match self {
             Section::Account => "Account",
             Section::Safety => "Safety",
-            Section::PiShock => "PiShock",
             // The only section that cannot be edited: it records the last
             // session, it does not steer this one.
             Section::Historical => "Historical",
@@ -516,8 +515,6 @@ pub enum Field {
     SwapModes,
     NotifyBeep,
     WarnNameOverride,
-    Transport,
-    Protocol,
     Username,
     Apikey,
     Name,
@@ -536,14 +533,13 @@ pub enum Field {
 pub enum FieldKind {
     Toggle,
     Number,
-    Choice,
     Text,
 }
 
 impl Field {
-    /// In display order: the three live sections first, historical at the
+    /// In display order: the two live sections first, historical at the
     /// bottom.
-    pub const ALL: [Field; 22] = [
+    pub const ALL: [Field; 20] = [
         Field::Username,
         Field::Apikey,
         Field::Name,
@@ -556,8 +552,6 @@ impl Field {
         Field::SwapModes,
         Field::NotifyBeep,
         Field::WarnNameOverride,
-        Field::Transport,
-        Field::Protocol,
         Field::GameOn,
         Field::MinRoll,
         Field::MaxRoll,
@@ -579,7 +573,6 @@ impl Field {
             | Field::WarnNameOverride
             | Field::SwapModes
             | Field::NotifyBeep => Section::Safety,
-            Field::Transport | Field::Protocol => Section::PiShock,
             Field::GameOn
             | Field::MinRoll
             | Field::MaxRoll
@@ -606,8 +599,6 @@ impl Field {
             Field::SwapModes => "swap_modes",
             Field::NotifyBeep => "notify_beep",
             Field::WarnNameOverride => "warn_name_override",
-            Field::Transport => "transport",
-            Field::Protocol => "broker_protocol",
             Field::Username => "username",
             Field::Apikey => "apikey",
             Field::Name => "name",
@@ -644,7 +635,6 @@ impl Field {
             | Field::SwapModes
             | Field::NotifyBeep
             | Field::WarnNameOverride => FieldKind::Toggle,
-            Field::Transport | Field::Protocol => FieldKind::Choice,
             Field::Username | Field::Apikey | Field::Name | Field::ShareCode => FieldKind::Text,
             _ => FieldKind::Number,
         }
@@ -661,8 +651,6 @@ impl Field {
             Field::SwapModes => on_off(config.safety.swap_modes),
             Field::NotifyBeep => on_off(config.safety.notify_beep),
             Field::WarnNameOverride => on_off(config.safety.warn_name_override),
-            Field::Transport => config.pishock.transport.label().into(),
-            Field::Protocol => config.pishock.broker_protocol.label().into(),
             Field::GameOn => on_off(history.gameon),
             Field::MinRoll => format!("{} %", history.minroll),
             Field::MaxRoll => format!("{} %", history.maxroll),
@@ -736,16 +724,6 @@ impl Field {
                 };
                 true
             }
-            FieldKind::Choice => {
-                match self {
-                    Field::Transport => config.pishock.transport = config.pishock.transport.next(),
-                    Field::Protocol => {
-                        config.pishock.broker_protocol = config.pishock.broker_protocol.next()
-                    }
-                    _ => return false,
-                };
-                true
-            }
             FieldKind::Text => false,
             FieldKind::Number => {
                 let step = if direction >= 0 { 1 } else { -1 };
@@ -770,7 +748,7 @@ impl Field {
         }
     }
 
-    /// Inclusive bounds for a numeric field. `None` for bools and choices,
+    /// Inclusive bounds for a numeric field. `None` for bools,
     /// whose arrows are always active.
     pub fn bounds(self) -> Option<(i32, i32)> {
         match self {
@@ -806,8 +784,6 @@ impl Field {
             Field::WarnNameOverride => {
                 to.safety.warn_name_override = from.safety.warn_name_override
             }
-            Field::Transport => to.pishock.transport = from.pishock.transport,
-            Field::Protocol => to.pishock.broker_protocol = from.pishock.broker_protocol,
             Field::Username => to.account.username = from.account.username.clone(),
             Field::Apikey => to.account.apikey = from.account.apikey.clone(),
             Field::Name => to.account.name = from.account.name.clone(),
@@ -876,6 +852,8 @@ pub struct App {
     pub link_status: LinkStatus,
     pub pishock: PiShockState,
     pub pishock_detail: Option<String>,
+    /// Whether the API last showed that it accepts the key.
+    pishock_verified: bool,
     sent_at: VecDeque<Instant>,
     pub capture: Capture,
     pub pokes: u32,
@@ -999,6 +977,7 @@ impl App {
             link_status: LinkStatus::default(),
             pishock,
             pishock_detail: None,
+            pishock_verified: false,
             sent_at: VecDeque::new(),
             capture: Capture::default(),
             pokes: 0,
@@ -1083,13 +1062,9 @@ impl App {
             PiShockState::Failed(reason) => app
                 .log
                 .push(Level::Error, format!("PiShock failed: {reason}")),
-            PiShockState::Running(_) => app.log.push(
-                Level::Info,
-                format!(
-                    "PiShock starting ({})",
-                    app.config.pishock.transport.label()
-                ),
-            ),
+            PiShockState::Running(_) => app
+                .log
+                .push(Level::Info, "PiShock starting — checking the API key"),
         }
 
         // The historical band may already need a repair or a cap. Seed the
@@ -1585,17 +1560,24 @@ impl App {
         }
     }
 
-    fn on_shock_event(&mut self, event: ShockEvent) {
+    pub(crate) fn on_shock_event(&mut self, event: ShockEvent) {
         match event {
-            ShockEvent::Connected { detail } => {
-                self.pishock_detail = Some(detail.clone());
-                self.log
-                    .push(Level::Info, format!("PiShock online: {detail}"));
+            ShockEvent::Connected { detail, verified } => {
+                let (level, state) = if verified {
+                    (Level::Info, "online")
+                } else {
+                    (Level::Warn, "unverified")
+                };
+                self.log.push(level, format!("PiShock {state}: {detail}"));
+                self.pishock_detail = Some(detail);
+                self.pishock_verified = verified;
             }
-            ShockEvent::Disconnected { reason } => {
-                self.pishock_detail = None;
-                self.log
-                    .push(Level::Warn, format!("PiShock disconnected: {reason}"));
+            ShockEvent::Discarded { count } => {
+                let plural = if count == 1 { "" } else { "s" };
+                self.log.push(
+                    Level::Warn,
+                    format!("{count} command{plural} dropped: the API key check was still running"),
+                );
             }
             ShockEvent::Sent {
                 op,
@@ -1617,23 +1599,23 @@ impl App {
                     self.inflight.pop_front();
                 }
             }
-            ShockEvent::Ack { text, error } => match self.inflight.pop_front() {
-                Some(command) => self.log_command(&command, &text, !error),
-                None => {
-                    let level = if error { Level::Error } else { Level::Info };
-                    self.log.push(level, format!("PiShock: {text}"));
+            ShockEvent::Ack { text, error } => {
+                if !error {
+                    // An accepted command proves the key as well as the check.
+                    self.pishock_verified = true;
                 }
-            },
-            ShockEvent::Message { text, error } => {
-                // Heartbeat answers are not worth a line.
-                if text.trim() == "PONG" {
-                    return;
+                match self.inflight.pop_front() {
+                    Some(command) => self.log_command(&command, &text, !error),
+                    None => {
+                        let level = if error { Level::Error } else { Level::Info };
+                        self.log.push(level, format!("PiShock: {text}"));
+                    }
                 }
-                let level = if error { Level::Error } else { Level::Info };
-                self.log.push(level, format!("PiShock: {text}"));
             }
             ShockEvent::Failed { reason } => {
-                self.pishock_detail = None;
+                // The worker is still there and takes the next command, so
+                // this is not "connecting"; the next success clears it.
+                self.pishock_verified = false;
                 match self.inflight.pop_front() {
                     Some(command) => self.log_command(&command, &reason, false),
                     None => self.log.push(Level::Error, format!("PiShock: {reason}")),
@@ -1666,7 +1648,13 @@ impl App {
 
     pub fn shock_health(&self) -> ShockHealth {
         match &self.pishock {
-            PiShockState::Running(_) if self.pishock_detail.is_some() => ShockHealth::Online,
+            PiShockState::Running(_) if self.pishock_detail.is_some() => {
+                if self.pishock_verified {
+                    ShockHealth::Online
+                } else {
+                    ShockHealth::Unverified
+                }
+            }
             PiShockState::Running(_) => ShockHealth::Connecting,
             PiShockState::Standby | PiShockState::Disabled(_) => ShockHealth::Off,
             PiShockState::Failed(_) => ShockHealth::Failed,
@@ -2535,13 +2523,8 @@ impl App {
         match crate::pishock::spawn(&self.config) {
             Ok(client) => {
                 self.pishock = PiShockState::Running(client);
-                self.log.push(
-                    Level::Info,
-                    format!(
-                        "PiShock restarted ({})",
-                        self.config.pishock.transport.label()
-                    ),
-                );
+                self.log
+                    .push(Level::Info, "PiShock starting — checking the API key");
             }
             Err(crate::pishock::StartError::Disabled(reason)) => {
                 self.pishock = PiShockState::Disabled(reason.clone());
@@ -2757,16 +2740,14 @@ impl App {
     }
 
     /// Make the saved settings the live ones, without touching the power
-    /// switch. A credential or transport change re-opens PiShock only if the
+    /// switch. An account change re-opens PiShock only if the
     /// bridge was already armed.
     fn apply_saved_settings(&mut self, before: &Config) {
         self.sync_engine();
         // Rebuilds the beep worker from the saved values and clears a beep
         // failure, so re-saving is the documented retry.
         self.sync_notifier();
-        let connection_changed =
-            before.account != self.config.account || before.pishock != self.config.pishock;
-        if connection_changed && self.armed {
+        if before.account != self.config.account && self.armed {
             self.restart_pishock();
         }
     }
@@ -3042,17 +3023,12 @@ mod tests {
     }
 
     #[test]
-    fn sections_run_account_safety_pishock_then_historical() {
-        let sections = [
-            Section::Account,
-            Section::Safety,
-            Section::PiShock,
-            Section::Historical,
-        ];
-        assert_eq!(sections.map(Section::icon), ["@", "!", "~", "#"]);
+    fn sections_run_account_safety_then_historical() {
+        let sections = [Section::Account, Section::Safety, Section::Historical];
+        assert_eq!(sections.map(Section::icon), ["@", "!", "#"]);
         assert_eq!(
             sections.map(Section::name),
-            ["Account", "Safety", "PiShock", "Historical"]
+            ["Account", "Safety", "Historical"]
         );
 
         // Field order follows the sections, and never goes back.
@@ -3310,106 +3286,79 @@ mod tests {
     }
 
     #[test]
-    fn a_live_beep_reaches_the_broker_and_the_log() {
-        use crate::config::Transport;
-        use crate::pishock::{Creds, Device, Start};
-        use futures_util::{SinkExt, StreamExt};
-        use tokio_tungstenite::tungstenite::Message;
+    fn a_live_beep_reaches_the_api_and_the_log() {
+        use crate::pishock::Start;
 
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .enable_all()
-            .build()
-            .unwrap();
-        let listener = runtime
-            .block_on(async { tokio::net::TcpListener::bind("127.0.0.1:0").await })
-            .unwrap();
-        let port = listener.local_addr().unwrap().port();
+        let (base, requests) = crate::pishock::test_server::server(200, Duration::ZERO);
+        let mut config = Config::default();
+        config.account.username = "user".into();
+        config.account.apikey = "key".into();
+        config.account.code = "17519CD8GAP".into();
+        config.safety.dry_run = false;
 
-        let server = runtime.spawn(async move {
-            let (stream, _) = listener.accept().await.unwrap();
-            let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
-            let mut seen = Vec::new();
-            while let Some(message) = socket.next().await {
-                let Ok(Message::Text(text)) = message else {
-                    continue;
-                };
-                let text = text.to_string();
-                let reply = if text.contains("PUBLISH") {
-                    r#"{"ErrorCode":null,"IsError":false,"Message":"Publish successful.","OriginalCommand":"PUBLISH"}"#
-                } else {
-                    r#"{"ErrorCode":null,"IsError":false,"Message":"PONG","OriginalCommand":"PING"}"#
-                };
-                seen.push(text);
-                socket.send(Message::text(reply)).await.unwrap();
-            }
-            seen
-        });
+        let mut start = Start::from_config(&config);
+        start.account_url = format!("{base}/account");
+        start.operate_url = start
+            .operate_url
+            .replace(crate::pishock::protocol::API_BASE, &base);
 
-        let start = Start {
-            transport: Transport::BrokerV2,
-            creds: Creds {
-                username: "user".into(),
-                apikey: "key".into(),
-                name: "VRCOSCSHOCK".into(),
-                code: String::new(),
-            },
-            broker_url: format!("ws://127.0.0.1:{port}/v2"),
-            api_auth_url: "http://127.0.0.1:1/auth".into(),
-            api_devices_url: "http://127.0.0.1:1/devices".into(),
-            api_operate_url: "http://127.0.0.1:1/operate".into(),
-            verify_url: "http://127.0.0.1:1/verify".into(),
-            device: Some(Device {
-                user_id: "123".into(),
-                client_id: "6969".into(),
-                shocker_id: "321".into(),
-                hub: "local".into(),
-                shocker: "shocker".into(),
-                paused: false,
-            }),
-        };
-
-        let client = crate::pishock::Client::spawn(start).unwrap();
         let mut app = App::new(
-            Config::default(),
+            config,
             PathBuf::from("/tmp/beep.toml"),
             false,
             LinkState::Disabled,
-            PiShockState::Running(client),
+            PiShockState::Running(Client::spawn(start).unwrap()),
         );
         app.armed = true;
         app.engine.set_armed(true);
-        app.config.safety.dry_run = false;
 
-        app.run_test(TestAction::Beep);
-
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while Instant::now() < deadline {
-            app.tick();
-            let sent = app.log.iter().any(|line| line.text().contains("beep 1%"));
-            if sent {
-                break;
+        let wait_for = |app: &mut App, what: &str, done: &dyn Fn(&App) -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !done(app) {
+                assert!(Instant::now() < deadline, "timed out: {what}");
+                app.tick();
+                std::thread::sleep(Duration::from_millis(5));
             }
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        };
+        wait_for(&mut app, "online", &|app| {
+            app.shock_health() == ShockHealth::Online
+        });
+        app.run_test(TestAction::Beep);
+        wait_for(&mut app, "the beep's log line", &|app| {
+            logged(app, Level::Info, "beep 1%")
+        });
+
+        assert!(requests.recv().unwrap().starts_with("get /account "));
+        let sent = requests.recv().unwrap();
         assert!(
-            app.log.iter().any(|line| line.text().contains("beep 1%")),
-            "no command line reached the app"
+            sent.starts_with("post /shockers/operatebyshare/17519cd8gap "),
+            "{sent}"
         );
-        assert!(
+        assert!(sent.contains("\"operation\":2"), "{sent}");
+        assert!(requests.try_recv().is_err(), "more than one command");
+    }
+
+    #[test]
+    fn saving_reconnects_only_when_the_account_changed() {
+        let reconnects = |app: &App| {
             app.log
                 .iter()
-                .any(|line| line.text().contains("Publish successful")),
-            "broker ack did not reach the app"
-        );
+                .filter(|line| line.text().contains("PiShock disabled: no username"))
+                .count()
+        };
+        // No credentials, so a reconnect is refused before any request.
+        let mut app = app();
+        app.armed = true;
 
-        drop(app);
-        let seen = runtime.block_on(server).unwrap();
-        assert!(
-            seen.iter()
-                .any(|text| text.contains("PUBLISH") && text.contains("\"m\":\"b\"")),
-            "publish never reached the broker: {seen:?}"
-        );
+        let before = app.config.clone();
+        app.config.safety.hard_cap_percent += 1;
+        app.apply_saved_settings(&before);
+        assert_eq!(reconnects(&app), 0);
+
+        let before = app.config.clone();
+        app.config.account.name = "OTHER".into();
+        app.apply_saved_settings(&before);
+        assert_eq!(reconnects(&app), 1);
     }
 
     #[test]
@@ -4150,6 +4099,63 @@ mod tests {
         assert!(app.log.scroll() > 0);
         app.on_key(key(KeyCode::End));
         assert_eq!(app.log.scroll(), 0);
+    }
+
+    fn connected(verified: bool) -> App {
+        let mut app = app();
+        app.pishock = PiShockState::Running(Client::idle());
+        assert_eq!(app.shock_health(), ShockHealth::Connecting);
+        app.on_shock_event(ShockEvent::Connected {
+            detail: "detail".into(),
+            verified,
+        });
+        app
+    }
+
+    fn logged(app: &App, level: Level, text: &str) -> bool {
+        app.log
+            .iter()
+            .any(|line| line.level == level && line.text().contains(text))
+    }
+
+    #[test]
+    fn only_a_verified_key_reads_as_online() {
+        let app = connected(true);
+        assert_eq!(app.shock_health(), ShockHealth::Online);
+        assert!(logged(&app, Level::Info, "PiShock online: detail"));
+
+        let app = connected(false);
+        assert_eq!(app.shock_health(), ShockHealth::Unverified);
+        assert!(logged(&app, Level::Warn, "PiShock unverified: detail"));
+    }
+
+    #[test]
+    fn a_failed_command_is_unverified_until_one_succeeds() {
+        let mut app = connected(true);
+        app.on_shock_event(ShockEvent::Failed {
+            reason: "request: timed out".into(),
+        });
+        // Not "connecting": the worker still takes commands.
+        assert_eq!(app.shock_health(), ShockHealth::Unverified);
+
+        app.on_shock_event(ShockEvent::Ack {
+            text: "403: no".into(),
+            error: true,
+        });
+        assert_eq!(app.shock_health(), ShockHealth::Unverified);
+
+        app.on_shock_event(ShockEvent::Ack {
+            text: String::new(),
+            error: false,
+        });
+        assert_eq!(app.shock_health(), ShockHealth::Online);
+    }
+
+    #[test]
+    fn commands_dropped_during_the_key_check_are_logged() {
+        let mut app = connected(true);
+        app.on_shock_event(ShockEvent::Discarded { count: 2 });
+        assert!(logged(&app, Level::Warn, "2 commands dropped"));
     }
 
     #[test]

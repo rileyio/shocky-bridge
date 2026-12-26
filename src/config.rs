@@ -3,7 +3,7 @@
 //! Two kinds of value live here, and they are not the same thing:
 //!
 //! - Live settings the user owns while the bridge runs (`account`, `safety`,
-//!   `pishock`, `osc`).
+//!   `osc`).
 //! - [`History`], a read-only record of what the collar said last session. It
 //!   mirrors the legacy `ShockyVarPull.txt` one-for-one: rolls are percents,
 //!   durations and cooldowns are seconds. Radials are converted at the OSC
@@ -33,7 +33,6 @@ pub const DEFAULT_NAME: &str = "VRCOSCSHOCK";
 pub struct Config {
     pub account: Account,
     pub safety: Safety,
-    pub pishock: PiShock,
     pub osc: Osc,
     pub history: History,
 }
@@ -45,7 +44,7 @@ pub struct Account {
     pub username: String,
     /// Shown in the PiShock operation log.
     pub name: String,
-    /// Share code, the legacy API's `Code` field.
+    /// Share code. Commands are addressed by it, so its owner-set caps apply.
     pub code: String,
 }
 
@@ -153,71 +152,6 @@ impl Default for Safety {
             swap_modes: false,
             notify_beep: false,
             warn_name_override: true,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum Transport {
-    BrokerV2,
-    #[default]
-    LegacyHttp,
-}
-
-impl Transport {
-    pub fn label(self) -> &'static str {
-        match self {
-            Transport::BrokerV2 => "broker v2 (websocket)",
-            Transport::LegacyHttp => "legacy http + share code",
-        }
-    }
-
-    pub fn next(self) -> Self {
-        match self {
-            Transport::BrokerV2 => Transport::LegacyHttp,
-            Transport::LegacyHttp => Transport::BrokerV2,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum Protocol {
-    #[default]
-    V2,
-    V1,
-}
-
-impl Protocol {
-    pub fn label(self) -> &'static str {
-        match self {
-            Protocol::V2 => "v2",
-            Protocol::V1 => "v1",
-        }
-    }
-
-    pub fn next(self) -> Self {
-        match self {
-            Protocol::V2 => Protocol::V1,
-            Protocol::V1 => Protocol::V2,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct PiShock {
-    pub transport: Transport,
-    /// Escape hatch: the broker is documented as under construction.
-    pub broker_protocol: Protocol,
-}
-
-impl Default for PiShock {
-    fn default() -> Self {
-        Self {
-            transport: Transport::default(),
-            broker_protocol: Protocol::V2,
         }
     }
 }
@@ -424,10 +358,10 @@ impl Config {
                 message: "username or API key is empty; PiShock calls will fail".into(),
             });
         }
-        if self.pishock.transport == Transport::LegacyHttp && self.account.code.trim().is_empty() {
+        if self.account.code.trim().is_empty() {
             problems.push(Problem {
                 severity: Severity::Warn,
-                message: "legacy transport needs a share code".into(),
+                message: "share code is empty; PiShock calls will fail".into(),
             });
         }
         if self.history.duration > self.safety.max_duration_secs {
@@ -608,11 +542,23 @@ NumberofShocks = 0
     }
 
     #[test]
-    fn the_default_transport_is_the_http_one() {
-        // The broker's documented discovery host is gone, so a fresh config
-        // should not start there.
-        assert_eq!(Config::default().pishock.transport, Transport::LegacyHttp);
-        assert_eq!(Transport::default(), Transport::LegacyHttp);
+    fn a_file_with_the_removed_pishock_section_still_loads() {
+        for transport in ["legacy_http", "broker_v2"] {
+            let text = format!(
+                "[account]\nusername = \"puppy\"\ncode = \"17519CD8GAP\"\n\n\
+                 [safety]\ndry_run = false\nhard_cap_percent = 30\n\n\
+                 [pishock]\ntransport = \"{transport}\"\nbroker_protocol = \"v1\"\n\n\
+                 [history]\nmaxroll = 9\n"
+            );
+            let config = Config::parse(&text).unwrap();
+            assert_eq!(config.account.username, "puppy");
+            assert_eq!(config.account.code, "17519CD8GAP");
+            assert!(!config.safety.dry_run);
+            assert_eq!(config.safety.hard_cap_percent, 30);
+            assert_eq!(config.history.maxroll, 9);
+            // The next save drops the section.
+            assert!(!config.to_toml().unwrap().contains("[pishock]"));
+        }
     }
 
     #[test]

@@ -385,6 +385,7 @@ fn link_span(health: LinkHealth) -> Span<'static> {
 fn shock_span(health: ShockHealth) -> Span<'static> {
     let (label, colour) = match health {
         ShockHealth::Online => ("online", Color::Green),
+        ShockHealth::Unverified => ("unverified", Color::Yellow),
         ShockHealth::Connecting => ("connecting", Color::Yellow),
         ShockHealth::Off => ("off", DIM),
         ShockHealth::Failed => ("failed", Color::Red),

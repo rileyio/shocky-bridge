@@ -11,7 +11,7 @@ src/
   logfile.rs     the stored log: one append-only file per local day
   ui/            status, settings, tests pages
   engine.rs      the roll: band repair, caps, cooldown, ten-second push
-  pishock/       client, legacy HTTP transport, broker v2 stub, one-shot beep sender
+  pishock/       client, v1 HTTP API and key check, one-shot beep sender
 packaging/       AppImage script, desktop entry and icon
 .github/         CI and the release workflow
 ```
