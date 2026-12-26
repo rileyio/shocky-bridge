@@ -7,7 +7,7 @@ use std::time::Duration;
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::watch;
 
-use crate::pishock::{Event, Start, emit, protocol};
+use crate::pishock::{Command, Event, Start, emit, protocol};
 
 enum KeyCheck {
     Accepted,
@@ -55,7 +55,7 @@ fn judge(status: u16) -> KeyCheck {
 
 pub async fn run(
     start: Start,
-    mut commands: UnboundedReceiver<crate::pishock::Command>,
+    mut commands: UnboundedReceiver<Command>,
     events: Sender<Event>,
     mut shutdown: watch::Receiver<bool>,
 ) {
@@ -102,67 +102,82 @@ pub async fn run(
     };
     emit(&events, Event::Connected { detail, verified });
 
+    send_commands(&client, &start, commands, &events, shutdown).await;
+}
+
+async fn send_commands(
+    client: &reqwest::Client,
+    start: &Start,
+    mut commands: UnboundedReceiver<Command>,
+    events: &Sender<Event>,
+    mut shutdown: watch::Receiver<bool>,
+) {
     loop {
-        tokio::select! {
+        let command = tokio::select! {
+            // In order: once disarmed, a waiting command must not go out.
+            biased;
             _ = shutdown.changed() => return,
-            command = commands.recv() => {
-                let Some(command) = command else {
-                    return;
-                };
-
-                let body = protocol::operate_body(&start.creds.name, &command);
-
-                // The v1 API requires both headers: the API key and the
-                // username (X-PiShock-UserId carries the username, not the
-                // numeric id — confirmed against the python-pishock v3 PR).
-                match client
-                    .post(&start.operate_url)
-                    .header("X-PiShock-Api-Key", &start.creds.apikey)
-                    .header("X-PiShock-UserId", &start.creds.username)
-                    .json(&body)
-                    .send()
-                    .await
-                {
-                    Ok(response) => {
-                        let status = response.status();
-                        let text = response.text().await.unwrap_or_default();
-                        // Sent first so the UI can pair the acknowledgement
-                        // with the command that produced it.
-                        emit(
-                            &events,
-                            Event::Sent {
-                                op: command.op,
-                                intensity: command.intensity,
-                                duration_secs: command.duration_secs,
-                            },
-                        );
-                        if status.is_success() {
-                            emit(
-                                &events,
-                                Event::Ack {
-                                    text: text.trim().to_owned(),
-                                    error: false,
-                                },
-                            );
-                        } else {
-                            emit(
-                                &events,
-                                Event::Ack {
-                                    text: format!("{status}: {}", text.trim()),
-                                    error: true,
-                                },
-                            );
-                        }
-                    }
-                    Err(err) => emit(
-                        &events,
-                        Event::Failed {
-                            reason: format!("request: {err}"),
-                        },
-                    ),
-                }
-            }
+            command = commands.recv() => command,
+        };
+        let Some(command) = command else {
+            return;
+        };
+        tokio::select! {
+            biased;
+            // Disarming must not wait for the answer. The request may already
+            // have reached PiShock, so the command itself can still happen.
+            _ = shutdown.changed() => return,
+            () = operate(client, start, &command, events) => {}
         }
+    }
+}
+
+async fn operate(
+    client: &reqwest::Client,
+    start: &Start,
+    command: &Command,
+    events: &Sender<Event>,
+) {
+    let body = protocol::operate_body(&start.creds.name, command);
+
+    // The v1 API requires both headers: the API key and the username
+    // (X-PiShock-UserId carries the username, not the numeric id — confirmed
+    // against the python-pishock v3 PR).
+    let response = client
+        .post(&start.operate_url)
+        .header("X-PiShock-Api-Key", &start.creds.apikey)
+        .header("X-PiShock-UserId", &start.creds.username)
+        .json(&body)
+        .send()
+        .await;
+
+    match response {
+        Ok(response) => {
+            let status = response.status();
+            let text = response.text().await.unwrap_or_default();
+            // Sent first so the UI can pair the acknowledgement with the
+            // command that produced it.
+            emit(
+                events,
+                Event::Sent {
+                    op: command.op,
+                    intensity: command.intensity,
+                    duration_secs: command.duration_secs,
+                },
+            );
+            let (text, error) = if status.is_success() {
+                (text.trim().to_owned(), false)
+            } else {
+                (format!("{status}: {}", text.trim()), true)
+            };
+            emit(events, Event::Ack { text, error });
+        }
+        Err(err) => emit(
+            events,
+            Event::Failed {
+                reason: format!("request: {err}"),
+            },
+        ),
     }
 }
 
@@ -176,8 +191,8 @@ fn tail(code: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pishock::test_server::server;
-    use crate::pishock::{Client, Command, Creds, Op};
+    use crate::pishock::test_server::{server, slow_server};
+    use crate::pishock::{Client, Creds, Op};
     use std::net::TcpListener;
     use std::time::Instant;
 
@@ -326,5 +341,53 @@ mod tests {
         let began = Instant::now();
         drop(client);
         assert!(began.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn disarming_does_not_wait_for_a_command_and_drops_the_queue() {
+        let (base, requests) = slow_server(200, Duration::ZERO, Duration::from_secs(2));
+        let client = Client::spawn(start(&base)).unwrap();
+        assert!(matches!(next(&client), Event::Connected { .. }));
+        assert!(requests.recv().unwrap().starts_with("get /account "));
+        for _ in 0..8 {
+            assert!(client.send(vibrate()));
+        }
+        assert!(requests.recv().unwrap().starts_with("post /operate "));
+
+        let began = Instant::now();
+        drop(client);
+        assert!(began.elapsed() < Duration::from_secs(1));
+        // Past the first answer, when a queued command would have followed.
+        assert!(
+            requests.recv_timeout(Duration::from_millis(2500)).is_err(),
+            "a queued command was sent after disarming"
+        );
+    }
+
+    #[test]
+    fn a_disarm_wins_over_a_command_that_is_already_waiting() {
+        let (base, requests) = server(200, Duration::ZERO);
+        let start = start(&base);
+        let client = reqwest::Client::new();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        // Repeated because an unordered `select!` picks at random.
+        for _ in 0..50 {
+            let (command_tx, command_rx) = tokio::sync::mpsc::unbounded_channel();
+            let (event_tx, _events) = std::sync::mpsc::channel();
+            let (shutdown_tx, shutdown_rx) = watch::channel(false);
+            command_tx.send(vibrate()).unwrap();
+            shutdown_tx.send(true).unwrap();
+            runtime.block_on(send_commands(
+                &client,
+                &start,
+                command_rx,
+                &event_tx,
+                shutdown_rx,
+            ));
+        }
+        assert!(requests.try_recv().is_err(), "sent after disarming");
     }
 }
