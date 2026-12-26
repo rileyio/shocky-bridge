@@ -42,8 +42,10 @@ status to `unverified`; the next accepted command turns it back to `online`.
 2. **Arm it.** The app starts `NOT ARMED` and opens no connection at all until
    you flip the power switch on the Status page: click the `⏻ OFF` plate at the
    right end of the weave band, or press `p`. Arming starts the PiShock client;
-   disarming closes it, cancels anything pending, and releases the avatar's
-   cooldown face. The switch is never saved, so every launch starts with it off.
+   disarming closes it at once, cancels anything pending, and releases the
+   avatar's cooldown face. No further roll or test is sent after that, but a
+   command already on its way to PiShock cannot be recalled. The switch is never
+   saved, so every launch starts with it off.
    A disarmed bridge keeps `codeon = false` on the avatar, and says so in the
    log at startup, so a restart after a kill or crash cannot leave the collar
    thinking the companion is still alive.

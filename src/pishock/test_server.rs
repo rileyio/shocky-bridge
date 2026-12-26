@@ -8,6 +8,15 @@ use std::time::Duration;
 /// A stand-in API: answers `/account` with `status` after `delay` and
 /// everything else with 204, and reports each request, lowercased.
 pub fn server(status: u16, delay: Duration) -> (String, Receiver<String>) {
+    slow_server(status, delay, Duration::ZERO)
+}
+
+/// Like [`server`], but takes `operate_delay` to answer everything else.
+pub fn slow_server(
+    status: u16,
+    delay: Duration,
+    operate_delay: Duration,
+) -> (String, Receiver<String>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let (seen, requests) = channel();
@@ -37,6 +46,7 @@ pub fn server(status: u16, delay: Duration) -> (String, Receiver<String>) {
                 std::thread::sleep(delay);
                 status
             } else {
+                std::thread::sleep(operate_delay);
                 204
             };
             let _ = write!(
